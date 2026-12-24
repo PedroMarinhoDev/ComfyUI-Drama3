@@ -320,6 +320,15 @@ class ExpertStore:
         # what a decode step's expert costs the CPU, as measured
         self.cpu_expert_us = CPU_EXPERT_US + CPU_ROW_US
 
+    def release(self):
+        """Give the banks' memory back to the system. PyTorch keeps the pinned memory it gets back in a pool of its own, so
+        without emptying that the file's size stays taken until ComfyUI is restarted."""
+        held = sum(t.nbytes for banks in self.banks for bank in banks for t in bank.fields.values())
+        self.banks.clear()
+        if self.pin and held:
+            torch._C._host_emptyCache()
+            logging.info("Drama 3: %d GB of host memory given back.", held // 1024 ** 3)
+
     def add(self, experts):
         """Take a layer's experts into host memory; returns the module that replaces them in the model."""
         if isinstance(experts, FP8Experts):
