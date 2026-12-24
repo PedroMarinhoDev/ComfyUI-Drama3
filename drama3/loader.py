@@ -3,6 +3,7 @@ import contextlib
 import json
 import logging
 import os
+import weakref
 
 import torch
 
@@ -33,6 +34,15 @@ class _OpsConfig:
         self.quant_config = quant_config
 
 
+class ExpertsHold:
+    """Shared by a Drama3 and its copies: the experts leave host memory with the last of them. They cannot wait for the
+    model to go, since ComfyUI holds every model a prompt used until the prompt ends, beside whatever loads next."""
+
+    def __init__(self, experts):
+        # not when Python exits: PyTorch is being taken down then, and the system takes the memory back anyway
+        weakref.finalize(self, experts.release).atexit = False
+
+
 class Drama3:
     """A loaded Drama 3: its patchers, where each part runs, the tokenizer, and the (ids, rows) of the line head."""
 
@@ -43,6 +53,7 @@ class Drama3:
         self.second = second
         self.second_patcher = second_patcher
         self.experts = experts
+        self.hold = ExpertsHold(experts) if experts is not None else None
         self.tokenizer = Tokenizer.from_file(TOKENIZER_PATH)
         self.line_head = (torch.tensor(LINE_HEAD_IDS), line_head)
         # how many separately generated lines are decoded in one batch (Drama 3 Speed Options): a line then hears its
@@ -55,6 +66,11 @@ class Drama3:
     @property
     def config(self):
         return self.model.config
+
+    def _comfy_cache_tensors(self):
+        """The host memory this model holds, for ComfyUI's RAM pressure cache: an output it cannot size counts as next to
+        nothing and is kept while the next model runs out of RAM."""
+        return [t for banks in self.experts.banks for bank in banks for t in bank.fields.values()] if self.experts else []
 
     def patchers(self):
         return [p for p in (self.patcher, self.second_patcher) if p is not None]
